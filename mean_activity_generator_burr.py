@@ -60,7 +60,10 @@ def assign_user_activity(
                       Ensures all users have at least this activity level.
                       Useful to prevent excessive zeros in the distribution.
                       Typical range: [0.0, 0.01]
-        indegree_correlation: correlation strength with in-degree (0.0-1.0)
+        indegree_correlation: Target Spearman correlation with in-degree [-1, 1]
+            - Uses Iman-Conover method for intermediate values
+            - Perfect correlation (±1.0) handled deterministically
+            - Preserves activity distribution (mean unchanged)
         activity_attr: name of vertex attribute for activity
         type_attr: name of vertex attribute for user type
         lurker_threshold: max activity for lurker classification
@@ -89,7 +92,7 @@ def assign_user_activity(
     activities = _generate_burr(n_nodes, burr_c, burr_d, burr_scale, min_activity)
 
     # Apply network correlation if requested
-    if indegree_correlation > 0:
+    if abs(indegree_correlation) > 1e-6:
         activities = _apply_indegree_correlation(
             graph, activities, indegree_correlation
         )
@@ -144,29 +147,64 @@ def _generate_burr(
 def _apply_indegree_correlation(
     graph: ig.Graph, activities: np.ndarray, correlation: float
 ) -> np.ndarray:
-    """Apply correlation between activity and in-degree."""
+    """
+    Apply rank correlation between activity and in-degree using Iman-Conover method.
+
+    Preserves the marginal distribution of activities (mean, std, etc.)
+    while inducing the desired Spearman correlation with in-degree.
+
+    Args:
+        graph: Network graph
+        activities: Original activity values
+        correlation: Target Spearman correlation in [-1, 1]
+
+    Returns:
+        Reordered activities with induced correlation
+    """
+    from scipy.stats import rankdata, norm
+
+    if abs(correlation) < 1e-6:
+        return activities.copy()
+
     indegrees = np.array(graph.indegree())
+    n = len(activities)
 
-    # Normalize in-degrees to [0, 1]
-    if indegrees.max() > 0:
-        indegrees_norm = indegrees / indegrees.max()
-    else:
-        indegrees_norm = indegrees
+    if indegrees.max() == indegrees.min():
+        return activities.copy()
 
-    # Normalize activities to [0, 1]
-    activities_norm = (activities - activities.min()) / (
-        activities.max() - activities.min() + 1e-10
-    )
+    # Sort activities to preserve marginal distribution
+    sorted_activities = np.sort(activities)
 
-    # Mix activities with in-degree using correlation parameter
-    mixed = correlation * indegrees_norm + (1 - correlation) * activities_norm
+    # Handle perfect correlations exactly (no randomness)
+    if correlation > 0.999:
+        degree_ranks = rankdata(indegrees, method="ordinal") - 1
+        return sorted_activities[degree_ranks]
 
-    # Rescale to original activity range
-    activities_correlated = (
-        mixed * (activities.max() - activities.min()) + activities.min()
-    )
+    if correlation < -0.999:
+        degree_ranks = rankdata(indegrees, method="ordinal") - 1
+        return sorted_activities[::-1][degree_ranks]
 
-    return activities_correlated
+    # For intermediate correlations: Iman-Conover method
+    degree_ranks_avg = rankdata(indegrees, method="average")
+
+    # Convert to quantiles (avoid boundaries)
+    quantiles = (degree_ranks_avg - 0.5) / n
+    quantiles = np.clip(quantiles, 0.001, 0.999)
+
+    # Convert to standard normal
+    z1 = norm.ppf(quantiles)
+    z2 = np.random.randn(n)
+
+    # Create correlated normal
+    z_corr = correlation * z1 + np.sqrt(1 - correlation**2) * z2
+
+    # Get final ranks
+    corr_ranks = rankdata(z_corr, method="ordinal") - 1
+
+    # Assign activities
+    correlated_activities = sorted_activities[corr_ranks]
+
+    return correlated_activities
 
 
 def _assign_activities(graph: ig.Graph, activities: np.ndarray, attr_name: str) -> None:
@@ -211,7 +249,7 @@ def burr_theoretical_stats(c: float, d: float, scale: float) -> dict:
     Returns:
         Dictionary with theoretical mean, variance, median, mode (if exists)
     """
-    from scipy.special import gamma, beta
+    from scipy.special import gamma
 
     stats = {}
 
@@ -310,43 +348,96 @@ if __name__ == "__main__":
 
     print("\n  ✓ Test 2 passed")
 
-    # Test 3: In-degree correlation
-    print("\n[Test 3] In-degree correlation test")
-    g3 = ig.Graph.Barabasi(n=500, m=3, directed=True)
+    # Test 3: In-degree correlation (preserves mean, supports [-1, 1])
+    print("\n[Test 3] In-degree correlation preserves mean and supports [-1, 1]")
+    g3 = ig.Graph.Barabasi(n=1000, m=3, directed=True)
 
-    # No correlation
+    # Test parameters (easy to change)
+    TEST_CORRELATIONS = [0.0, 0.8, -0.8]
+    CORRELATION_TOLERANCE = 0.15  # Allow ±0.15 difference from target
+
     assign_user_activity(
         g3,
         burr_c=2.0,
         burr_d=1.5,
         burr_scale=0.05,
         indegree_correlation=0.0,
-        activity_attr="activity_nocorr",
+        activity_attr="activities_base",
     )
-    activities_nocorr = np.array(g3.vs["activity_nocorr"])
+
+    activities_base = np.array(g3.vs["activities_base"])
+
+    # Apply correlations
+    results = {}
+    for target_corr in TEST_CORRELATIONS:
+        act = _apply_indegree_correlation(g3, activities_base.copy(), target_corr)
+        results[target_corr] = act
+        g3.vs[f"act_{target_corr:+.1f}"] = act.tolist()
+
+    # Check means
+    print("\n  Mean preservation check:")
+    base_mean = activities_base.mean()
+    max_diff = 0.0
+    for target_corr, act in results.items():
+        mean = act.mean()
+        diff = abs(mean - base_mean)
+        max_diff = max(max_diff, diff)
+        print(f"    corr={target_corr:+.1f}: mean={mean:.6f} (diff={diff:.2e})")
+    print(f"  Max diff: {max_diff:.2e} (should be ~0)")
+
+    # Check correlations
     indegrees = np.array(g3.indegree())
-    corr_none = np.corrcoef(activities_nocorr, indegrees)[0, 1]
+    from scipy.stats import spearmanr
 
-    # High correlation
-    assign_user_activity(
-        g3,
-        burr_c=2.0,
-        burr_d=1.5,
-        burr_scale=0.05,
-        indegree_correlation=0.8,
-        activity_attr="activity_corr",
-    )
-    activities_corr = np.array(g3.vs["activity_corr"])
-    corr_high = np.corrcoef(activities_corr, indegrees)[0, 1]
+    print("\n  Spearman correlations with in-degree:")
+    achieved_corrs = {}
+    for target_corr, act in results.items():
+        achieved = spearmanr(act, indegrees)[0]
+        achieved_corrs[target_corr] = achieved
+        error = abs(achieved - target_corr)
+        status = "✓" if error <= CORRELATION_TOLERANCE else "✗"
+        print(
+            f"    Target={target_corr:+.1f}: Achieved={achieved:+.3f} (error={error:.3f}) {status}"
+        )
 
-    print(f"  Correlation with in-degree (corr_param=0.0): {corr_none:.3f}")
-    print(f"  Correlation with in-degree (corr_param=0.8): {corr_high:.3f}")
-    print(f"  Correlation increase: {corr_high - corr_none:.3f}")
+    # CHECKS
+    passed = True
 
-    if corr_high > corr_none:
-        print("  ✓ Test 3 passed - correlation parameter works as expected")
+    # Check 1: Mean preservation
+    if max_diff > 1e-10:
+        print(f"\n  ✗ FAILED - Mean not preserved (diff={max_diff:.2e})")
+        passed = False
     else:
-        print("  ✗ Test 3 failed - correlation did not increase")
+        print(f"\n  ✓ Mean preserved perfectly (diff < 1e-10)")
+
+    # Check 2: Correlation accuracy
+    all_within_tolerance = True
+    for target_corr, achieved in achieved_corrs.items():
+        error = abs(achieved - target_corr)
+        if error > CORRELATION_TOLERANCE:
+            print(
+                f"  ✗ FAILED - corr={target_corr:+.1f}: error {error:.3f} > {CORRELATION_TOLERANCE}"
+            )
+            all_within_tolerance = False
+            passed = False
+
+    if all_within_tolerance:
+        print(f"  ✓ All correlations within tolerance (±{CORRELATION_TOLERANCE})")
+
+    # Check 3: Network structure info
+    unique_indegrees = len(np.unique(indegrees))
+    tie_ratio = unique_indegrees / len(indegrees)
+    print(f"\n  Network structure:")
+    print(
+        f"    Unique indegrees: {unique_indegrees}/{len(indegrees)} ({tie_ratio:.1%})"
+    )
+    if tie_ratio < 0.5:
+        print(f"    ⚠ Many ties may limit correlation precision")
+
+    if passed:
+        print("\n  ✓ Test 3 PASSED - All checks successful!")
+    else:
+        print("\n  ✗ Test 3 FAILED - See errors above")
 
     # Test 4: Heavy tail verification
     print("\n[Test 4] Heavy tail verification (large sample)")
@@ -370,10 +461,12 @@ if __name__ == "__main__":
     print(f"  Max/Mean ratio: {activities.max()/activities.mean():.1f}")
 
     # Gini coefficient
-    sorted_acts = np.sort(activities)
-    n = len(sorted_acts)
+    sorted_acts_gini = np.sort(activities)
+    n = len(sorted_acts_gini)
     index = np.arange(1, n + 1)
-    gini = (2 * np.sum(index * sorted_acts)) / (n * np.sum(sorted_acts)) - (n + 1) / n
+    gini = (2 * np.sum(index * sorted_acts_gini)) / (n * np.sum(sorted_acts_gini)) - (
+        n + 1
+    ) / n
     print(f"  Gini coefficient: {gini:.3f}")
 
     print("  ✓ Test 4 passed")
@@ -418,4 +511,5 @@ if __name__ == "__main__":
     print("  • c*d controls tail heaviness (power-law exponent)")
     print("  • scale parameter can be optimized to match median/mean")
     print("  • c=2.0, d=1.5 gives reasonable social media-like distribution")
-    print("  • Works well for extreme inequality (Gini > 0.8)")
+    print("  • Rank-based correlation preserves distribution (mean unchanged)")
+    print("  • Correlation supports both positive and negative values [-1, 1]")

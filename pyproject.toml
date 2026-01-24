@@ -1,0 +1,17 @@
+[project]
+name = "social-sim-tuner"
+version = "0.1.0"
+description = "Social media simulator validation through parameter optimization"
+requires-python = ">=3.9"
+dependencies = [
+    "numpy",
+    "pandas",
+    "scipy",
+    "python-igraph",
+    "optuna",
+]
+
+[tool.pyright]
+pythonVersion = "3.9"
+root = "."
+include = ["src"]

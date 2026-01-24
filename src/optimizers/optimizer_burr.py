@@ -1,17 +1,18 @@
 """
-Social Media Activity Simulator - Parameter Optimization (GB2 version)
+Social Media Activity Simulator - Parameter Optimization
 
-This optimizer uses the Generalized Beta of Second Kind (GB2) distribution
-for user activity assignment instead of Burr Type XII.
+This script optimizes the parameters of a social media activity simulator
+to match real-world data statistics. The simulator uses:
 
-GB2 provides 4 parameters with clear interpretations:
-- gb2_a: Tail transformation (controls shape)
-- gb2_b: Scale parameter (controls magnitude)
-- gb2_p: Mass near zero (higher = fewer inactive users)
-- gb2_q: Tail heaviness (lower = heavier tail)
+1. Burr Type XII distribution for user activity levels (heavy-tailed)
+2. Temporal dynamics with user and global states (autocorrelation)
+3. Poisson sampling for daily activity counts
+
+The optimizer uses CMA-ES (Covariance Matrix Adaptation Evolution Strategy)
+which is well-suited for continuous parameter spaces.
 
 Usage:
-    python optimizer_gb2.py data.csv --trials 1000 --seed 42
+    python optimizer.py data.csv --trials 300 --seed 42
 """
 
 import numpy as np
@@ -27,8 +28,8 @@ import warnings
 warnings.filterwarnings("ignore")
 
 # Import simulator components
-from mean_activity_generator_gb2 import assign_user_activity
-from daily_activity_generator import UserDailyActivityGenerator
+from src.generators.mean_activity_generator_burr import assign_user_activity
+from src.generators.daily_activity_generator import UserDailyActivityGenerator
 
 # Global seed for reproducibility
 RANDOM_SEED = 42
@@ -177,27 +178,25 @@ def simulate_activity(
     params: Dict[str, float],
 ) -> np.ndarray:
     """
-    Simulate user activity for n_days using GB2 distribution.
+    Simulate user activity for n_days.
 
     Args:
         graph: Network graph
         n_days: Number of days to simulate
-        params: All parameters (8 total):
-                - GB2: gb2_a, gb2_b, gb2_p, gb2_q
-                - Temporal: user_inertia, user_variability, global_inertia, global_variability
+        params: All parameters (8 total)
 
     Returns:
         user × day matrix of activity counts
     """
     n_users = graph.vcount()
 
-    # Assign mean activities with GB2 distribution
+    # Assign mean activities with Burr distribution
     assign_user_activity(
         graph,
-        gb2_a=params["gb2_a"],
-        gb2_b=params["gb2_b"],
-        gb2_p=params["gb2_p"],
-        gb2_q=params["gb2_q"],
+        burr_c=params["burr_c"],
+        burr_d=params["burr_d"],
+        burr_scale=params["burr_scale"],
+        min_activity=params["min_activity"],
         indegree_correlation=0.0,
         activity_attr="actionperday",
         type_attr="utype",
@@ -234,13 +233,14 @@ def simulate_activity(
 
 def compute_fitness(stats_real: Dict[str, Any], stats_sim: Dict[str, Any]) -> float:
     """
-    Compute fitness using log-sum-exp transformation.
+    Compute fitness: weighted sum of relative errors.
 
-    This avoids weight tuning by compressing different scales logarithmically.
     Lower is better.
     """
 
-    # 1. USER DISTRIBUTION
+    fitness = 0.0
+
+    # 1. USER DISTRIBUTION (weight: 30%)
     percentile_errors = []
     for i in range(len(stats_real["user_totals_percentiles"])):
         real_val = stats_real["user_totals_percentiles"][i]
@@ -262,9 +262,13 @@ def compute_fitness(stats_real: Dict[str, Any], stats_sim: Dict[str, Any]) -> fl
         rel_error = abs(real_val - sim_val) / (real_val + 1e-6)
         top_errors.append(rel_error)
 
-    f1 = np.mean(percentile_errors) + mean_error + std_error + np.mean(top_errors)
+    user_dist_score = (
+        np.mean(percentile_errors) + mean_error + std_error + np.mean(top_errors)
+    )
+    # fitness += 30.0 * user_dist_score
+    f1 = user_dist_score
 
-    # 2. TEMPORAL STRUCTURE
+    # 2. TEMPORAL STRUCTURE (weight: 40%)
     autocorr_real = stats_real["daily_totals_autocorr"]
     autocorr_sim = stats_sim["daily_totals_autocorr"]
     autocorr_error = abs(autocorr_real - autocorr_sim)
@@ -280,9 +284,11 @@ def compute_fitness(stats_real: Dict[str, Any], stats_sim: Dict[str, Any]) -> fl
     std_ratio = stats_sim["daily_totals_std"] / (stats_real["daily_totals_std"] + 1e-6)
     std_error_daily = abs(std_ratio - 1.0)
 
-    f2 = autocorr_error + multilag_error + std_error_daily
+    temporal_score = autocorr_error + multilag_error + std_error_daily
+    # fitness += 40.0 * temporal_score
+    f2 = temporal_score
 
-    # 3. DAILY DISTRIBUTION
+    # 3. DAILY DISTRIBUTION (weight: 20%)
     daily_mean_error = abs(
         stats_real["daily_totals_mean"] - stats_sim["daily_totals_mean"]
     ) / (stats_real["daily_totals_mean"] + 1e-6)
@@ -291,17 +297,45 @@ def compute_fitness(stats_real: Dict[str, Any], stats_sim: Dict[str, Any]) -> fl
         stats_real["daily_peak_ratio"] - stats_sim["daily_peak_ratio"]
     ) / (stats_real["daily_peak_ratio"] + 1e-6)
 
-    f3 = daily_mean_error + peak_ratio_error
+    daily_score = daily_mean_error + peak_ratio_error
+    # fitness += 20.0 * daily_score
+    f3 = daily_score
 
-    # 4. ACTIVE USERS
-    f4 = abs(stats_real["active_per_day_mean"] - stats_sim["active_per_day_mean"]) / (
-        stats_real["active_per_day_mean"] + 1e-6
-    )
+    # 4. ACTIVE USERS (weight: 10%)
+    active_mean_error = abs(
+        stats_real["active_per_day_mean"] - stats_sim["active_per_day_mean"]
+    ) / (stats_real["active_per_day_mean"] + 1e-6)
+    # fitness += 10.0 * active_mean_error
+    f4 = active_mean_error
 
-    # Log-Sum-Exp to combine scores (automatic balancing)
+    # Log-Sum-Exp to combine scores
     fitness = np.log1p(f1) + np.log1p(f2) + np.log1p(f3) + np.log1p(f4)
 
     return fitness
+
+
+# ============================================================================
+# PARAMETER RANGE ESTIMATION
+# ============================================================================
+
+
+def estimate_burr_scale_range(
+    stats_real: Dict[str, Any], n_days: int
+) -> Tuple[float, float]:
+    """Estimate reasonable burr_scale range from P50."""
+    p50_total = stats_real["user_totals_percentiles"][2]
+    p50_daily = p50_total / n_days
+
+    estimated_scale = p50_daily / 1.3
+
+    lower = max(0.0001, estimated_scale * 0.01)
+    upper = estimated_scale * 100.0
+
+    print(f"  P50 (daily): {p50_daily:.6f}")
+    print(f"  Estimated burr_scale: {estimated_scale:.6f}")
+    print(f"  Range: [{lower:.6f}, {upper:.6f}]")
+
+    return (lower, upper)
 
 
 # ============================================================================
@@ -314,7 +348,7 @@ def optimize_parameters(
     real_data: Dict,
     n_trials: int = 200,
 ) -> optuna.Study:
-    """Run optimization with CMA-ES sampler and GB2 distribution."""
+    """Run optimization with CMA-ES sampler."""
 
     stats_real = real_data["stats"]
     n_days = real_data["n_days"]
@@ -331,15 +365,14 @@ def optimize_parameters(
     print(f"\nTemporal:")
     print(f"  Autocorr (lag 1): {stats_real['daily_totals_autocorr']:.4f}")
 
-    # Define parameter ranges (8 parameters: GB2 + temporal)
-    # EXPLORATORY RANGES (wide search space)
+    burr_scale_range = estimate_burr_scale_range(stats_real, n_days)
+
+    # Define parameter ranges (8 parameters)
     param_ranges = {
-        # GB2 distribution (exploratory)
-        "gb2_a": (0.3, 3.0),  # Very wide tail transformation range
-        "gb2_b": (0.001, 0.050),  # Wide scale range (5x original)
-        "gb2_p": (1.0, 8.0),  # Very wide mass-near-zero range
-        "gb2_q": (0.5, 4.0),  # Very wide tail heaviness range
-        # Temporal dynamics (same as before)
+        "burr_c": (0.8, 4.0),
+        "burr_d": (0.8, 4.0),
+        "burr_scale": burr_scale_range,
+        "min_activity": (0.0, 0.003),
         "user_inertia": (0.1, 0.99),
         "user_variability": (0.1, 1.5),
         "global_inertia": (0.1, 0.99),
@@ -347,21 +380,12 @@ def optimize_parameters(
     }
 
     print("\n" + "=" * 60)
-    print("PARAMETER RANGES (EXPLORATORY)")
+    print("PARAMETER RANGES")
     print("=" * 60)
-    print("GB2 distribution:")
-    print(
-        f"  {'gb2_a (tail transform)':25s}: [{param_ranges['gb2_a'][0]:.3f}, {param_ranges['gb2_a'][1]:.3f}]  (WIDE)"
-    )
-    print(
-        f"  {'gb2_b (scale)':25s}: [{param_ranges['gb2_b'][0]:.3f}, {param_ranges['gb2_b'][1]:.3f}]  (WIDE)"
-    )
-    print(
-        f"  {'gb2_p (mass near zero)':25s}: [{param_ranges['gb2_p'][0]:.3f}, {param_ranges['gb2_p'][1]:.3f}]  (WIDE)"
-    )
-    print(
-        f"  {'gb2_q (tail heaviness)':25s}: [{param_ranges['gb2_q'][0]:.3f}, {param_ranges['gb2_q'][1]:.3f}]  (WIDE)"
-    )
+    print("Burr distribution:")
+    for param in ["burr_c", "burr_d", "burr_scale", "min_activity"]:
+        low, high = param_ranges[param]
+        print(f"  {param:20s}: [{low:.6f}, {high:.6f}]")
 
     print("\nTemporal dynamics:")
     for param in [
@@ -371,17 +395,20 @@ def optimize_parameters(
         "global_variability",
     ]:
         low, high = param_ranges[param]
-        print(f"  {param:25s}: [{low:.3f}, {high:.3f}]")
+        print(f"  {param:20s}: [{low:.6f}, {high:.6f}]")
 
     def objective(trial: optuna.Trial) -> float:
         np.random.seed(RANDOM_SEED + trial.number)
 
-        # Sample all 8 parameters (GB2 + temporal)
         params = {
-            "gb2_a": trial.suggest_float("gb2_a", *param_ranges["gb2_a"]),
-            "gb2_b": trial.suggest_float("gb2_b", *param_ranges["gb2_b"], log=True),
-            "gb2_p": trial.suggest_float("gb2_p", *param_ranges["gb2_p"]),
-            "gb2_q": trial.suggest_float("gb2_q", *param_ranges["gb2_q"]),
+            "burr_c": trial.suggest_float("burr_c", *param_ranges["burr_c"]),
+            "burr_d": trial.suggest_float("burr_d", *param_ranges["burr_d"]),
+            "burr_scale": trial.suggest_float(
+                "burr_scale", *param_ranges["burr_scale"], log=True
+            ),
+            "min_activity": trial.suggest_float(
+                "min_activity", *param_ranges["min_activity"]
+            ),
             "user_inertia": trial.suggest_float(
                 "user_inertia", *param_ranges["user_inertia"]
             ),
@@ -396,20 +423,12 @@ def optimize_parameters(
             ),
         }
 
-        # GB2 constraint: mean exists if p > 1/a and q > 1/a
-        if (
-            params["gb2_p"] <= 1 / params["gb2_a"]
-            or params["gb2_q"] <= 1 / params["gb2_a"]
-        ):
+        if params["burr_c"] * params["burr_d"] <= 2.0:
             return float("inf")
-
-        # Note: variance constraint (p > 2/a, q > 2/a) removed - too restrictive
 
         try:
             sim_matrix = simulate_activity(graph, n_days, params)
             stats_sim = compute_statistics(sim_matrix)
-
-            # Compute fitness
             fitness = compute_fitness(stats_real, stats_sim)
             return fitness
         except Exception as e:
@@ -420,14 +439,12 @@ def optimize_parameters(
     print(f"OPTIMIZATION ({n_trials} trials, CMA-ES sampler)")
     print("=" * 60)
     print(f"Random seed: {RANDOM_SEED}")
-    print(f"Parameters: 8 (GB2: 4, Temporal: 4)")
-    print(f"Distribution: GB2 (Generalized Beta of Second Kind)")
-    print(f"Fitness: Log-Sum-Exp transformation")
+    print(f"Parameters: 8 (Burr: 4, Temporal: 4)")
     print("")
 
     study = optuna.create_study(
         direction="minimize",
-        study_name="gb2_parameter_optimization",
+        study_name="burr_parameter_optimization",
         sampler=optuna.samplers.CmaEsSampler(seed=RANDOM_SEED),
     )
 
@@ -492,7 +509,7 @@ def validate_and_report(
     stats_real = real_data["stats"]
 
     print("\n" + "=" * 60)
-    print("OPTIMIZATION RESULTS (GB2)")
+    print("OPTIMIZATION RESULTS (Burr)")
     print("=" * 60)
     print(f"Best trial: #{study.best_trial.number}")
     print(f"Best fitness: {best_value:.6f}")
@@ -761,20 +778,15 @@ def validate_and_report(
     print("=" * 60)
 
 
-# ============================================================================
-# MAIN
-# ============================================================================
-
-
 def main():
     parser = argparse.ArgumentParser(
-        description="Optimize social media simulator parameters with GB2 distribution"
+        description="Optimize social media activity simulator parameters"
     )
     parser.add_argument(
         "csv_path", type=str, help="Path to CSV file with social media data"
     )
     parser.add_argument(
-        "--trials", type=int, default=1000, help="Number of optimization trials"
+        "--trials", type=int, default=200, help="Number of optimization trials"
     )
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
 
@@ -784,11 +796,10 @@ def main():
     RANDOM_SEED = args.seed
 
     print("=" * 60)
-    print("SOCIAL MEDIA SIMULATOR - GB2 OPTIMIZATION")
+    print("SOCIAL MEDIA ACTIVITY SIMULATOR - PARAMETER OPTIMIZATION")
     print("=" * 60)
     print(f"Started: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print(f"Random seed: {RANDOM_SEED}")
-    print(f"Distribution: Generalized Beta of Second Kind (GB2)")
 
     real_data = load_real_data(args.csv_path)
     graph = create_synthetic_graph(real_data["n_users"])

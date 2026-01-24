@@ -24,34 +24,34 @@ The approach extracts the **activity generation modules** from a full simulator 
 │   │                      CMA-ES Sampler                          │  │
 │   │   (Covariance Matrix Adaptation Evolution Strategy)          │  │
 │   └──────────────────────────────────────────────────────────────┘  │
-│                              │                                       │
-│                              ▼                                       │
+│                              │                                      │
+│                              ▼                                      │
 │   ┌──────────────────────────────────────────────────────────────┐  │
 │   │              SURROGATE SIMULATOR                             │  │
-│   │  ┌────────────────────┐    ┌────────────────────┐           │  │
-│   │  │  Mean Activity     │───▶│  Daily Activity    │           │  │
-│   │  │  Generator         │    │  Generator         │           │  │
-│   │  │  (Burr/GB2)        │    │  (Temporal States) │           │  │
-│   │  └────────────────────┘    └────────────────────┘           │  │
+│   │  ┌────────────────────┐    ┌────────────────────┐            │  │
+│   │  │  Mean Activity     │───▶│  Daily Activity    │            │  │
+│   │  │  Generator         │    │  Generator         │            │  │
+│   │  │  (Burr/GB2)        │    │  (Temporal States) │            │  │
+│   │  └────────────────────┘    └────────────────────┘            │  │
 │   │         │                          │                         │  │
 │   │         │    avg_activities        │    daily_counts         │  │
 │   │         ▼                          ▼                         │  │
-│   │  ┌──────────────────────────────────────────────────────┐   │  │
-│   │  │           User × Day Activity Matrix                 │   │  │
-│   │  └──────────────────────────────────────────────────────┘   │  │
+│   │  ┌──────────────────────────────────────────────────────┐    │  │
+│   │  │           User × Day Activity Matrix                 │    │  │
+│   │  └──────────────────────────────────────────────────────┘    │  │
 │   └──────────────────────────────────────────────────────────────┘  │
-│                              │                                       │
-│                              ▼                                       │
+│                              │                                      │
+│                              ▼                                      │
 │   ┌──────────────────────────────────────────────────────────────┐  │
 │   │                    FITNESS FUNCTION                          │  │
-│   │   - User distribution (percentiles, mean, std, top users)   │  │
-│   │   - Temporal structure (autocorrelation, daily variability) │  │
-│   │   - Daily totals (mean, peak ratio)                         │  │
+│   │   - User distribution (percentiles, mean, std, top users)    │  │
+│   │   - Temporal structure (autocorrelation, daily variability)  │  │
+│   │   - Daily totals (mean, peak ratio)                          │  │
 │   │   - Active users per day                                     │  │
 │   └──────────────────────────────────────────────────────────────┘  │
-│                              │                                       │
-│                              ▼                                       │
-│                    Compare with Real Data                            │
+│                              │                                      │
+│                              ▼                                      │
+│                    Compare with Real Data                           │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -268,11 +268,3 @@ Optimization was run on the VaccinItaly dataset (76,478 users, 307 days, 819,952
 - Burr, I. W. (1942). Cumulative frequency functions. *Annals of Mathematical Statistics*.
 - McDonald, J. B. (1984). Some generalized functions for the size distribution of income. *Econometrica*.
 - Hansen, N. (2016). The CMA Evolution Strategy: A Tutorial. *arXiv:1604.00772*.
-
-## License
-
-[Specify your license]
-
-## Citation
-
-[Add citation information for your paper]

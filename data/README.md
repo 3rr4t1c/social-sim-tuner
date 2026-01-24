@@ -9,13 +9,13 @@ The optimizer expects a CSV file with the following columns:
 | Column | Type | Required | Description |
 |--------|------|----------|-------------|
 | *(index)* | int | | Row index (unnamed first column) |
-| `action_id` | int | | Unique identifier for the action |
+| `action_id` | string | | Unique identifier for the action |
 | `timestamp` | ISO 8601 datetime | ✓ | When the action occurred (with timezone) |
-| `author_id` | int | ✓ | User who performed the action |
+| `author_id` | string | ✓ | User who performed the action |
 | `action_type` | string | | Type of action: `post`, `reshare`, etc. |
-| `target_action_id` | int | | ID of the action being targeted (empty for posts) |
-| `target_author_id` | int | | User who received the action (empty for posts) |
-| `extra` | string | | Additional metadata (e.g., credibility scores) |
+| `target_action_id` | string | | ID of the action being targeted (empty for posts) |
+| `target_author_id` | string | | User who received the action (empty for posts) |
+| `extra` | string | | Additional metadata vector (e.g., [credibility scores]) |
 
 **Note**: The optimizer only uses `timestamp`, `author_id`, and `target_author_id`. Other columns are ignored but preserved for compatibility.
 

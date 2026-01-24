@@ -41,6 +41,7 @@ optuna_study_*.pkl
 
 # Data (large files - keep in .gitignore, share separately)
 data/*.csv
+!data/mock_dataset.csv
 data/*.parquet
 data/*.json
 

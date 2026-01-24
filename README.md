@@ -1,6 +1,6 @@
 # Social Media Simulator Tuner
 
-A framework for validating social media simulators through parameter optimization against real-world data.
+A framework for calibrating a social media simulator through parameter optimization against real-world data.
 
 ## Overview
 

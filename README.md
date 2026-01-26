@@ -263,6 +263,12 @@ Optimization was run on the VaccinItaly dataset (76,478 users, 307 days, 819,952
 | Burr | ✓✓ VERY GOOD (err=0.017) | ⚠ WARNING (ratio=0.78) |
 | GB2 | ✓✓ VERY GOOD (err=0.015) | ✓✓✓ EXCELLENT (ratio=1.01) |
 
+### Visualization from experiments
+
+![Mean User Activity Distribution](imgs/user_activity_75k_new_simulation.pdf)
+
+![Temporal comparison](imgs/temporal_comparison.pdf)
+
 ## References
 
 - Burr, I. W. (1942). Cumulative frequency functions. *Annals of Mathematical Statistics*.
